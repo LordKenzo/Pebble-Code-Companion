@@ -1,5 +1,4 @@
 import { localSectionName } from "../../core/sections";
-import { taskCommands } from "../../core/commands";
 import type { TestSnapshot } from "../../core/adopt";
 import { folderInfo } from "./projectSnapshot";
 import type { FolderInfo } from "../../core/folder";
@@ -19,7 +18,8 @@ import { buildPanelModel, type PanelModel } from "../../core/pathModel";
 import { newPath as runNewPath, planNext as runPlanNext, scaffold as runScaffold, type Offer, type PlannerDeps, type PlanningHost } from "./pathPlanning";
 import { readText } from "./fileText";
 import { createProjectFolder, openProject, writeBootstrap, type ProjectHost } from "./pathProject";
-import { html, shellIntegrationOf, type FromWebview, type OfferAction } from "./pathWebview";
+import { html, type FromWebview, type OfferAction } from "./pathWebview";
+import { runCommand, type TerminalHost } from "./pathTerminal";
 
 const PATH_FILE = [".pebble", "percorso.md"] as const;
 const SEEN_RED_KEY = "pebble.path.seenRed";
@@ -143,7 +143,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
       else if (m.type === "newPath") void this.newPath(m.kind);
       else if (m.type === "openMap") void vscode.commands.executeCommand("pebble.map.open");
       else if (m.type === "offer") void this.answerOffer(m.how);
-      else if (m.type === "runCommand") void this.runCommand(m.cmd);
+      else if (m.type === "runCommand") void runCommand(this.terminalHost(), m.cmd);
       else if (m.type === "copy") {
         void vscode.env.clipboard.writeText(m.text);
         void vscode.window.setStatusBarMessage(VIEW_TEXT[this.settings().lang].testNamesCopied, 2500);
@@ -337,6 +337,19 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
     return runScaffold(this.planningHost(), path, taskLine);
   }
 
+  /** Quello che l'azione di pathTerminal.ts legge e fa fare a questa vista. */
+  private terminalHost(): TerminalHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const v = this;
+    return {
+      get root() { return v.root; },
+      get lang() { return v.settings().lang; },
+      get text() { return v.text; },
+      schedule: (runTests, delayMs) => v.schedule(runTests, delayMs),
+      track: (d) => void v.disposables.push(d),
+    };
+  }
+
   /** Quello che le azioni di pathProject.ts leggono e fanno fare a questa vista. */
   private projectHost(): ProjectHost {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -388,35 +401,6 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
       if (choice === undefined) return;
       void this.offers.answer(choice === offer.acceptLabel ? "accept" : choice === N.reviewEdit ? "edit" : "discard", offer);
     });
-  }
-
-  /**
-   * "Esegui nel terminale": lancia un comando citato in un compito, nella cartella del progetto, in un terminale visibile.
-   * Solo comandi che stanno davvero nel percorso (la pagina potrebbe mandare altro) e solo in una cartella attendibile.
-   */
-  private async runCommand(cmd: string): Promise<void> {
-    if (!this.root) return;
-    const N = NOTICE_TEXT[this.settings().lang];
-    const known = parsePath(this.text ?? "").tasks.some((t) => taskCommands(t.todo).includes(cmd));
-    if (!known) return;
-    if (!vscode.workspace.isTrusted) return void vscode.window.showWarningMessage(N.runRestricted);
-    const name = "Pebble";
-    const terminal = vscode.window.terminals.find((t) => t.name === name && t.exitStatus === undefined) ?? vscode.window.createTerminal({ name, cwd: this.root });
-    terminal.show(true);
-    // Con la shell integration si sa quando il comando finisce (npm install può metterci un minuto): lì si ricontrolla.
-    const si = terminal.shellIntegration ?? (await shellIntegrationOf(terminal, 3000));
-    if (!si) {
-      terminal.sendText(cmd, true);
-      this.schedule(false, 4000);
-      return;
-    }
-    const execution = si.executeCommand(cmd);
-    const sub = vscode.window.onDidEndTerminalShellExecution((e) => {
-      if (e.execution !== execution) return;
-      sub.dispose();
-      this.schedule(false, 300);
-    });
-    this.disposables.push(sub);
   }
 
   /** Una proposta aspetta già: la si rimostra invece di pagare un'altra chiamata. */
