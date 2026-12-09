@@ -3,6 +3,7 @@ import { type Lang } from "./lang";
 const viewIt = {
   header: "Pebble · percorso",
   ofTotal: "{done} di {total}",
+  tasksLeft: "{n} compiti da fare",
   position: "passo {num} di {total}",
   positionShort: "passo {num}",
   otherSteps: "Altri passi",
@@ -115,6 +116,7 @@ const viewIt = {
 const viewEn: typeof viewIt = {
   header: "Pebble · path",
   ofTotal: "{done} of {total}",
+  tasksLeft: "{n} tasks left",
   position: "step {num} of {total}",
   positionShort: "step {num}",
   otherSteps: "Other steps",

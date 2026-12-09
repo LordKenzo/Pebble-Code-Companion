@@ -18,12 +18,13 @@ import { buildScaffoldMessage, composeScaffold, Scaffold } from "../../core/scaf
 import { bootstrapGuide, commonUnknowns, composeBootstrap, unknownStack, type BootstrapAnswers } from "../../core/bootstrap";
 import { EXAMPLE_PATH as EXAMPLES, NOTICE_TEXT, VIEW_TEXT, type Lang } from "../../core/i18n";
 import { LEVELS, type ExperienceLevel as Level } from "../../core/model";
-import { buildViewModel, evaluate, parsePath, updateSeenRed, withCheckbox, type PathViewModel, type Task, type TaskState, type TaskView } from "../../core/path";
+import { buildViewModel, evaluate, parsePath, updateSeenRed, withCheckbox, type PathViewModel, type Task, type TaskState } from "../../core/path";
 import { taskEvents, testEvents } from "../../core/diary";
 import type { ParsedTest } from "../../core/tap";
 import type { DiaryWriter } from "../store/diaryStore";
 import { SignalCollector } from "../signals/collector";
 import { VerifyQueue } from "../../core/verifyQueue";
+import { checkboxEdits, clockText, isInProject, pickHelpTask, PLAN_LIMITS, selectPlanFiles, taskKey, toggleEvents, viewHeading } from "../../core/pathLogic";
 import { OfferSlot } from "../../core/offerSlot";
 
 const PATH_FILE = [".pebble", "percorso.md"] as const;
@@ -115,7 +116,7 @@ interface Offer {
   edit: () => Promise<void>;
 }
 
-const keyOf = (t: Task) => `${t.line}:${t.title}`;
+const keyOf = (t: Task) => taskKey(t);
 
 /**
  * Vista "Percorso" (ADR-001, ADR-007) con la grafica di mockup/on-demand.html, e il suo controller:
@@ -333,7 +334,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
     const run = this.collector?.last;
     const info: CheckInfo = { running: this.queue.isRunning, command: this.collector?.lastCommand ?? this.settings().testCommand };
     if (run) {
-      info.at = run.at.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
+      info.at = clockText(run.at, this.settings().lang);
       info.tests = run.tests.length;
       info.failed = run.tests.filter((t) => !t.ok).length;
       info.names = run.tests.map((t) => t.name).slice(0, 8);
@@ -355,8 +356,9 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   private decorate(): void {
     if (!this.view || !this.model) return;
     const { done, total } = this.model;
-    this.view.description = total ? `${done} di ${total}` : undefined;
-    this.view.badge = total && done < total ? { value: total - done, tooltip: `${total - done} compiti da fare` } : undefined;
+    const heading = viewHeading(done, total, this.settings().lang);
+    this.view.description = heading.description;
+    this.view.badge = heading.badge;
   }
 
   // ---------- verifica con i segnali ----------
@@ -421,14 +423,8 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
     if (!uri) return;
     const doc = await vscode.workspace.openTextDocument(uri);
     const edit = new vscode.WorkspaceEdit();
-    for (const task of parsePath(doc.getText()).tasks) {
-      const state = this.states.get(keyOf(task));
-      if (!state || state.status === "unknown") continue;
-      const want = state.status === "done";
-      if (want === task.checked) continue;
-      const updated = withCheckbox(doc.lineAt(task.line).text, want);
-      if (updated !== null) edit.replace(uri, doc.lineAt(task.line).range, updated);
-    }
+    const lineText = (l: number) => (l < doc.lineCount ? doc.lineAt(l).text : undefined);
+    for (const e of checkboxEdits(parsePath(doc.getText()).tasks, this.states, lineText)) edit.replace(uri, doc.lineAt(e.line).range, e.text);
     if (!edit.size) return;
     const wasDirty = doc.isDirty;
     await vscode.workspace.applyEdit(edit);
@@ -440,7 +436,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   }
 
   private inProject(uri: vscode.Uri): boolean {
-    return !!this.root && uri.scheme === "file" && uri.fsPath.startsWith(this.root.fsPath) && !/[\\/](node_modules|\.git|out|dist)[\\/]/.test(uri.fsPath);
+    return isInProject(this.root?.fsPath, uri.fsPath, uri.scheme);
   }
 
   /**
@@ -452,8 +448,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
     const tests = run && !run.error ? run.tests : undefined;
     const step = this.model?.steps[this.model.currentStep];
     const open = step?.tasks.filter((t) => !t.checked) ?? [];
-    const mentions = (t: TaskView) => [t.title, t.todo ?? "", ...t.when.map((w) => w.text)].some((s) => s.includes(filePath));
-    const t = open.find(mentions) ?? open.find((x) => x.current) ?? open[0];
+    const t = pickHelpTask(open, filePath);
     const task = t && { title: t.title, todo: t.todo, signature: t.signature, when: t.when.map((w) => w.text) };
     return { ...(task && { task }), ...(tests && { tests }) };
   }
@@ -786,15 +781,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
       void vscode.window.showWarningMessage(NOTICE_TEXT[this.settings().lang].pathChanged);
       return this.refresh();
     }
-    const all = parsePath(doc.getText()).tasks;
-    const task = all.find((t) => t.line === line);
-    if (task && task.checked !== checked) {
-      this.diary?.append(checked ? { kind: "taskDone", title: task.title } : { kind: "taskReopened", title: task.title }, task.step);
-      const sameStep = all.filter((t) => t.step === task.step);
-      if (checked && sameStep.every((t) => t.line === line || t.checked)) {
-        this.diary?.append({ kind: "stepClosed", done: sameStep.length, total: sameStep.length }, task.step);
-      }
-    }
+    for (const e of toggleEvents(parsePath(doc.getText()).tasks, line, checked)) this.diary?.append(e.event, e.step);
     const wasDirty = doc.isDirty;
     const edit = new vscode.WorkspaceEdit();
     edit.replace(uri, doc.lineAt(line).range, updated);
@@ -841,29 +828,19 @@ async function readText(uri: vscode.Uri): Promise<string | null> {
 }
 
 const PLAN_EXCLUDE = "{**/node_modules/**,**/.git/**,**/out/**,**/dist/**,**/build/**,**/.pebble/**,**/coverage/**,**/*.vsix,**/package-lock.json,**/yarn.lock,**/pnpm-lock.yaml}";
-const MAX_FILE = 8_000;
-const MAX_TOTAL = 40_000;
 
 /** Elenco dei file del progetto, con il contenuto di quelli piccoli e rilevanti (manifest, sorgenti, test). */
 async function planFiles(root: vscode.Uri): Promise<PlanFile[]> {
   const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, "**/*"), PLAN_EXCLUDE, 300);
   const extra = userPatterns();
-  const rel = uris.map((u) => ({ uri: u, path: vscode.workspace.asRelativePath(u, false) })).filter((f) => !isExcluded(f.path, extra)).sort((a, b) => a.path.localeCompare(b.path));
-  const relevant = (p: string) => /^(package\.json|tsconfig[\w.]*\.json|pyproject\.toml)$/.test(p) || /^(src|test|tests|lib|app)\/.+\.(ts|tsx|js|mjs|py|go|rs|java|kt|swift)$/.test(p);
-  let total = 0;
-  const out: PlanFile[] = [];
-  for (const f of rel) {
-    if (relevant(f.path) && total < MAX_TOTAL && !(await isWithheld(f.uri))) {
-      const text = await readText(f.uri);
-      if (text !== null && text.length <= MAX_FILE) {
-        total += text.length;
-        out.push({ path: f.path, content: text });
-        continue;
-      }
-    }
-    out.push({ path: f.path });
-  }
-  return out;
+  const rel = uris.map((u) => ({ uri: u, path: vscode.workspace.asRelativePath(u, false) })).filter((f) => !isExcluded(f.path, extra));
+  const byPath = new Map(rel.map((f) => [f.path, f.uri]));
+  // Un file trattenuto (core/exclude, git) resta nell'elenco ma senza contenuto: read restituisce null.
+  const read = async (p: string) => {
+    const uri = byPath.get(p);
+    return uri && !(await isWithheld(uri)) ? readText(uri) : null;
+  };
+  return selectPlanFiles([...byPath.keys()], read, PLAN_LIMITS);
 }
 
 function html(cspSource: string, css: vscode.Uri, js: vscode.Uri): string {
