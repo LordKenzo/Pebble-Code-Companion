@@ -61,6 +61,11 @@
         "category": "Pebble"
       },
       {
+        "command": "pebble.selectApiKey",
+        "title": "%command.selectApiKey%",
+        "category": "Pebble"
+      },
+      {
         "command": "pebble.clearReview",
         "title": "%command.clearReview%",
         "category": "Pebble"

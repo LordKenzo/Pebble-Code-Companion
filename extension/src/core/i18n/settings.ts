@@ -228,6 +228,11 @@ const extIt = {
   whichProvider: "Per quale provider?",
   keyPrompt: (p: string) => `Chiave API per ${p}. Resta nel portachiavi di VS Code, non nei file del progetto.`,
   keySaved: (p: string) => `Pebble: chiave per ${p} salvata.`,
+  defaultProfile: "Predefinita",
+  newKeyProfile: "Nuova chiave…",
+  keyProfilePick: (p: string) => `Quale chiave usare per ${p} in questo progetto?`,
+  keyProfileName: "Nome della chiave (per esempio: Cliente X)",
+  keyProfileUsed: (name: string, p: string) => `Pebble: questo progetto usa la chiave "${name}" per ${p}.`,
   overBudget: (spent: string, budget: string) => `Pebble: hai superato il budget mensile (${spent} su ${budget}).`,
   showSpend: "Mostra la spesa",
   levels: {
@@ -280,6 +285,11 @@ const extEn: typeof extIt = {
   whichProvider: "For which provider?",
   keyPrompt: (p) => `API key for ${p}. It stays in VS Code's keychain, not in the project's files.`,
   keySaved: (p) => `Pebble: key for ${p} saved.`,
+  defaultProfile: "Default",
+  newKeyProfile: "New key…",
+  keyProfilePick: (p) => `Which key should this project use for ${p}?`,
+  keyProfileName: "Name for the key (for example: Client X)",
+  keyProfileUsed: (name, p) => `Pebble: this project uses the key "${name}" for ${p}.`,
   overBudget: (spent, budget) => `Pebble: you went over the monthly budget (${spent} of ${budget}).`,
   showSpend: "Show spending",
   levels: {

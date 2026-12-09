@@ -21,12 +21,20 @@ import { estimateCost, formatUsd, resolvePrice, type Price } from "./core/cost";
 import { LEVELS, type ExperienceLevel } from "./core/model";
 import { EXT_TEXT, resolveLang, SETTINGS_TEXT, type Lang } from "./core/i18n";
 
-const secretKey = (p: ProviderId) => `pebble.apiKey.${p}`;
+import { DEFAULT_PROFILE, activeProfileId, addProfile, parseProfiles, profileSecretKey, profilesFor, removeProfile } from "./core/keyProfiles";
+
+const PROFILES_KEY = "pebble.keyProfiles";
+const chosenKeyId = (p: ProviderId) => `pebble.keyProfile.${p}`;
 
 export function activate(context: vscode.ExtensionContext): void {
   const diagnostics = vscode.languages.createDiagnosticCollection("pebble");
   const panel = new ReviewPanel(() => lang());
   const ledger = new SpendLedger(context.globalState);
+
+  // Profili di chiave: l'elenco è dell'utente, la scelta è del progetto; "default" è la chiave di sempre.
+  const keyProfiles = () => parseProfiles(context.globalState.get(PROFILES_KEY));
+  const activeKeyProfile = (p: ProviderId) => activeProfileId(keyProfiles(), p, context.workspaceState.get<string>(chosenKeyId(p)));
+  const secretKey = (p: ProviderId) => profileSecretKey(p, activeKeyProfile(p));
 
   const config = () => vscode.workspace.getConfiguration("pebble");
   /** Lingua di Pebble (ADR-012): "auto" segue la lingua di VS Code. */
@@ -111,6 +119,36 @@ export function activate(context: vscode.ExtensionContext): void {
     void vscode.window.showInformationMessage(EXT_TEXT[lang()].keySaved(providerNames()[id]));
   };
 
+  /** Sceglie quale chiave usa questo progetto per il provider, o ne crea una nuova con un nome. */
+  const selectKey = async (provider?: ProviderId): Promise<void> => {
+    const id = provider ?? settings().provider;
+    const T = EXT_TEXT[lang()];
+    const active = activeKeyProfile(id);
+    const NEW = "\0new";
+    const pick = await vscode.window.showQuickPick(
+      [
+        ...profilesFor(keyProfiles(), id, T.defaultProfile).map((p) => ({ label: p.name, description: p.id === active ? "✓" : "", id: p.id })),
+        { label: `$(add) ${T.newKeyProfile}`, description: "", id: NEW },
+      ],
+      { placeHolder: T.keyProfilePick(providerNames()[id]) },
+    );
+    if (!pick) return;
+    let chosen = pick.id;
+    let name = pick.label;
+    if (chosen === NEW) {
+      const wanted = await vscode.window.showInputBox({ prompt: T.keyProfileName, ignoreFocusOut: true });
+      if (wanted === undefined) return;
+      const r = addProfile(keyProfiles(), id, wanted, T.defaultProfile);
+      await context.globalState.update(PROFILES_KEY, r.profiles);
+      chosen = r.added.id;
+      name = r.added.name;
+    }
+    await context.workspaceState.update(chosenKeyId(id), chosen === DEFAULT_PROFILE ? undefined : chosen);
+    void vscode.window.showInformationMessage(T.keyProfileUsed(name, providerNames()[id]));
+    if (pick.id === NEW) await askKey(id);
+    void settingsPanel.refresh();
+  };
+
   const settingsPanel = new SettingsPanel({
     state: async () => {
       const c = config();
@@ -166,7 +204,14 @@ export function activate(context: vscode.ExtensionContext): void {
     },
     setLanguageLevel: async (language, l) => levels.setLanguage(language, isLevel(l) ? l : null),
     deleteKey: async (provider) => {
+      const id = activeKeyProfile(provider);
       await context.secrets.delete(secretKey(provider));
+      // Un profilo diverso dal predefinito sparisce con la sua chiave; il progetto torna al predefinito.
+      if (id !== DEFAULT_PROFILE) {
+        await context.globalState.update(PROFILES_KEY, removeProfile(keyProfiles(), provider, id));
+        await context.workspaceState.update(chosenKeyId(provider), undefined);
+        void settingsPanel.refresh();
+      }
     },
     lang,
   });
@@ -343,6 +388,7 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
 
     vscode.commands.registerCommand("pebble.setApiKey", () => askKey()),
+    vscode.commands.registerCommand("pebble.selectApiKey", () => selectKey()),
 
     status,
 

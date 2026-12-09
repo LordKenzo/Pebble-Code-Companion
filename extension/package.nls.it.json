@@ -2,6 +2,7 @@
   "command.start": "Inizia: racconta il progetto a Pebble",
   "command.reviewFile": "Rivedi il file",
   "command.setApiKey": "Imposta la chiave API",
+  "command.selectApiKey": "Scegli la chiave API per questo progetto",
   "command.clearReview": "Rimuovi le note",
   "command.openSettings": "Impostazioni",
   "command.setLevel": "Imposta il livello (progetto o linguaggio)",
