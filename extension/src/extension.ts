@@ -105,13 +105,10 @@ export function activate(context: vscode.ExtensionContext): void {
       password: true,
       ignoreFocusOut: true,
     });
-    if (key === undefined) return;
-    if (key.trim()) {
-      await context.secrets.store(secretKey(id), key.trim());
-      void vscode.window.showInformationMessage(EXT_TEXT[lang()].keySaved(providerNames()[id]));
-    } else {
-      await context.secrets.delete(secretKey(id));
-    }
+    // Un invio a vuoto non cancella nulla: per rimuovere la chiave c'è "Rimuovi".
+    if (key === undefined || !key.trim()) return;
+    await context.secrets.store(secretKey(id), key.trim());
+    void vscode.window.showInformationMessage(EXT_TEXT[lang()].keySaved(providerNames()[id]));
   };
 
   const settingsPanel = new SettingsPanel({
