@@ -20,7 +20,7 @@ export const Study = z.object({
     .array(
       z.object({
         title: z.string().describe("The concept, named so it can be searched"),
-        body: z.string().describe("Why it matters in this file, 1-2 sentences"),
+        body: z.string().describe("Why it matters in this file, 1-2 sentences; at entry level add a tiny example with real values from this file"),
         source: z.string().describe("Where to study it, suited to the level (see the prompt's sources by level); no invented URLs"),
       }),
     )
