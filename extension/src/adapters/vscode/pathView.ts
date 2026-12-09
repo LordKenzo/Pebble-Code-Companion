@@ -23,6 +23,8 @@ import { taskEvents, testEvents } from "../../core/diary";
 import type { ParsedTest } from "../../core/tap";
 import type { DiaryWriter } from "../store/diaryStore";
 import { SignalCollector } from "../signals/collector";
+import { VerifyQueue } from "../../core/verifyQueue";
+import { OfferSlot } from "../../core/offerSlot";
 
 const PATH_FILE = [".pebble", "percorso.md"] as const;
 const SEEN_RED_KEY = "pebble.path.seenRed";
@@ -126,7 +128,11 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   private model: (PathViewModel & {
     t: (typeof VIEW_TEXT)[Lang]; hasFile: boolean; check: CheckInfo; next: { n: number; title: string } | null; planning: boolean; roadmapSteps: number | null; onboarding: Onboarding;
     offer: { label: string; text: string; accept: string; edit: string; discard: string } | null }) | null = null;
-  private offer: Offer | null = null;
+  /** La proposta in attesa (core/offerSlot): ogni cambiamento ridisegna il pannello. */
+  private readonly offers = new OfferSlot<Offer>({
+    changed: () => this.load(this.text),
+    failed: (err) => void vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err)),
+  });
   private hasBootstrap = false;
   /** C'è già codice nel progetto: l'avvio guidato propone di adottarlo (ADR-014). */
   private hasCode = false;
@@ -137,10 +143,8 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   private readonly disposables: vscode.Disposable[] = [];
   private readonly collector: SignalCollector | undefined;
   private states = new Map<string, TaskState>();
-  private running = false;
-  private pending: boolean | null = null; // verifica in coda mentre ne gira un'altra; true = con i test
-  private timer: ReturnType<typeof setTimeout> | undefined;
-  private queuedRunTests = false;
+  /** Le verifiche una alla volta (core/verifyQueue); a fine verifica il pannello si rilegge. */
+  private readonly queue = new VerifyQueue((withTests) => this.runVerify(withTests), () => this.refresh());
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -297,6 +301,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
     const tasks = text === null ? [] : parsePath(text).tasks;
     const states = tasks.map((t) => this.states.get(keyOf(t)) ?? ({ status: "unknown", reason: "" } as TaskState));
     const next = this.roadmap && this.planner ? nextStep(parseRoadmap(this.roadmap), text) : null;
+    const offer = this.offers.current;
     this.model = {
       ...buildViewModel(tasks, states, this.settings().lang, this.collector?.last && !this.collector.last.error ? this.collector.last.tests : null),
       t: VIEW_TEXT[this.settings().lang],
@@ -305,9 +310,9 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
       next: next && { n: next.n, title: next.title },
       planning: this.planning,
       roadmapSteps: this.roadmap ? parseRoadmap(this.roadmap).length || null : null,
-      offer: this.offer && (() => {
+      offer: offer && (() => {
         const N = NOTICE_TEXT[this.settings().lang];
-        return { label: this.offer.label, text: this.offer.text, accept: this.offer.acceptLabel, edit: N.reviewEdit, discard: N.discard };
+        return { label: offer.label, text: offer.text, accept: offer.acceptLabel, edit: N.reviewEdit, discard: N.discard };
       })(),
       onboarding: {
         bootstrap: this.hasBootstrap,
@@ -326,7 +331,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
 
   private checkInfo(): CheckInfo {
     const run = this.collector?.last;
-    const info: CheckInfo = { running: this.running, command: this.collector?.lastCommand ?? this.settings().testCommand };
+    const info: CheckInfo = { running: this.queue.isRunning, command: this.collector?.lastCommand ?? this.settings().testCommand };
     if (run) {
       info.at = run.at.toLocaleTimeString("it-IT", { hour: "2-digit", minute: "2-digit" });
       info.tests = run.tests.length;
@@ -357,13 +362,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   // ---------- verifica con i segnali ----------
 
   private schedule(runTests: boolean, delayMs: number): void {
-    this.queuedRunTests ||= runTests;
-    clearTimeout(this.timer);
-    this.timer = setTimeout(() => {
-      const withTests = this.queuedRunTests;
-      this.queuedRunTests = false;
-      void this.verify(withTests);
-    }, delayMs);
+    this.queue.schedule(runTests, delayMs);
   }
 
   /** Raccoglie i segnali, valuta i compiti e aggiorna le caselle. Mai due verifiche in parallelo. */
@@ -385,13 +384,13 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
     return parsePath(this.text).tasks.find((t) => t.step && localSectionName(t.step, this.settings().lang) === step.name)?.step ?? null;
   }
 
-  async verify(runTests: boolean): Promise<void> {
+  verify(runTests: boolean): Promise<void> {
+    return this.queue.request(runTests);
+  }
+
+  /** Il lavoro di una verifica; la coda (core/verifyQueue) garantisce che non ne girino due insieme. */
+  private async runVerify(runTests: boolean): Promise<void> {
     if (!this.collector || this.text === null) return;
-    if (this.running) {
-      this.pending = (this.pending ?? false) || runTests;
-      return;
-    }
-    this.running = true;
     if (runTests) this.load(this.text); // mostra "sto lanciando i test"
     try {
       const tasks = parsePath(this.text).tasks;
@@ -412,13 +411,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
       for (const e of taskEvents(tasks, states)) this.diary?.append(e.event, e.step);
       await this.applyCheckboxes();
     } finally {
-      this.running = false;
-      await this.refresh();
-      if (this.pending !== null) {
-        const next = this.pending;
-        this.pending = null;
-        void this.verify(next);
-      }
+      // Il refresh e l'eventuale richiesta in coda li fa VerifyQueue, a verifica finita.
     }
   }
 
@@ -471,7 +464,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   async planNext(): Promise<void> {
     const uri = this.uri;
     if (!this.root || !uri || !this.planner || this.planning) return;
-    if (this.offer) return this.remindOffer();
+    if (this.offers.current) return this.remindOffer();
     const planner = this.planner;
     const lang = this.settings().lang;
     const N = NOTICE_TEXT[lang];
@@ -533,7 +526,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   async newPath(kind: "feature" | "bug"): Promise<void> {
     const uri = this.uri ?? (this.root && vscode.Uri.joinPath(this.root, ...PATH_FILE));
     if (!this.root || !uri || !this.planner || this.planning) return;
-    if (this.offer) return this.remindOffer();
+    if (this.offers.current) return this.remindOffer();
     const planner = this.planner;
     const lang = this.settings().lang;
     const N = NOTICE_TEXT[lang];
@@ -617,7 +610,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   /** Scheletro di un file nuovo: le parti dal modello, il testo composto da Pebble, un diff da accettare. */
   async scaffold(path?: string, taskLine?: number): Promise<void> {
     if (!this.root || !this.planner) return;
-    if (this.offer) return this.remindOffer();
+    if (this.offers.current) return this.remindOffer();
     const planner = this.planner;
     const lang = this.settings().lang;
     const N = NOTICE_TEXT[lang];
@@ -679,14 +672,13 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
    * Non aspetta la notifica: se la chiudi, la proposta resta nel pannello finché non scegli.
    */
   private present(offer: Offer): void {
-    this.offer = offer;
-    this.load(this.text);
+    this.offers.set(offer);
     void offer.diff();
     const N = NOTICE_TEXT[this.settings().lang];
     void vscode.window.showInformationMessage(offer.text, offer.acceptLabel, N.reviewEdit, N.discard).then((choice) => {
       // Chiusa senza scegliere, o già decisa dal pannello: la notifica non fa più niente.
-      if (choice === undefined || this.offer !== offer) return;
-      void this.answerOffer(choice === offer.acceptLabel ? "accept" : choice === N.reviewEdit ? "edit" : "discard");
+      if (choice === undefined) return;
+      void this.offers.answer(choice === offer.acceptLabel ? "accept" : choice === N.reviewEdit ? "edit" : "discard", offer);
     });
   }
 
@@ -723,21 +715,11 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   private async remindOffer(): Promise<void> {
     void vscode.window.showInformationMessage(NOTICE_TEXT[this.settings().lang].offerPending);
     await vscode.commands.executeCommand(`${PathView.id}.focus`);
-    await this.offer?.diff();
+    await this.offers.current?.diff();
   }
 
-  private async answerOffer(how: OfferAction): Promise<void> {
-    const offer = this.offer;
-    if (!offer) return;
-    if (how === "diff") return offer.diff();
-    this.offer = null;
-    this.load(this.text);
-    try {
-      if (how === "accept") await offer.accept();
-      else if (how === "edit") await offer.edit();
-    } catch (err) {
-      void vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
-    }
+  private answerOffer(how: OfferAction): Promise<void> {
+    return this.offers.answer(how);
   }
 
   /** Il diff tra il percorso di adesso e quello proposto. */
@@ -822,7 +804,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   }
 
   dispose(): void {
-    clearTimeout(this.timer);
+    this.queue.dispose();
     for (const d of this.disposables) d.dispose();
   }
 }
