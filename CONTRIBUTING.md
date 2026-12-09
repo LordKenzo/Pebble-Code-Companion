@@ -73,7 +73,7 @@ The header comment of each script gives its own arguments.
 
 ## Conventions
 
-- Interface text goes through `src/core/i18n.ts`, in both Italian and English. The setting descriptions go through `package.nls.json` and `package.nls.it.json`.
+- Interface text goes through `src/core/i18n/` (one file per area, re-exported by `index.ts`), in both Italian and English. The setting descriptions go through `package.nls.json` and `package.nls.it.json`.
 - A decision that changes the architecture gets an ADR in `.pebble/decisions/`.
 - A new feature that sends text to a model must respect `core/exclude` (see the README section *What leaves your machine*) and say what it sends there.
 - Comments and docstrings are mostly Italian today, identifiers and README English. Either is fine in a pull request; consistency within a file matters more.
