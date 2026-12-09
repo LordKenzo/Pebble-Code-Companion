@@ -2,12 +2,11 @@ import { localSectionName } from "../../core/sections";
 import { taskCommands } from "../../core/commands";
 import type { TestSnapshot } from "../../core/adopt";
 import { folderInfo } from "./projectSnapshot";
-import { folderNameFromBootstrap, type FolderInfo } from "../../core/folder";
+import type { FolderInfo } from "../../core/folder";
 import * as vscode from "vscode";
 import type { HelpTask } from "../../core/help";
-import { bootstrapGuide, composeBootstrap, unknownStack, type BootstrapAnswers } from "../../core/bootstrap";
+import { bootstrapGuide, composeBootstrap, unknownStack } from "../../core/bootstrap";
 import { EXAMPLE_PATH as EXAMPLES, NOTICE_TEXT, VIEW_TEXT, type Lang } from "../../core/i18n";
-import { LEVELS, type ExperienceLevel as Level } from "../../core/model";
 import { evaluate, parsePath, updateSeenRed, withCheckbox, type Task, type TaskState } from "../../core/path";
 import { taskEvents, testEvents } from "../../core/diary";
 import type { ParsedTest } from "../../core/tap";
@@ -19,6 +18,8 @@ import { OfferSlot } from "../../core/offerSlot";
 import { buildPanelModel, type PanelModel } from "../../core/pathModel";
 import { newPath as runNewPath, planNext as runPlanNext, scaffold as runScaffold, type Offer, type PlannerDeps, type PlanningHost } from "./pathPlanning";
 import { readText } from "./fileText";
+import { createProjectFolder, openProject, writeBootstrap, type ProjectHost } from "./pathProject";
+import { html, shellIntegrationOf, type FromWebview, type OfferAction } from "./pathWebview";
 
 const PATH_FILE = [".pebble", "percorso.md"] as const;
 const SEEN_RED_KEY = "pebble.path.seenRed";
@@ -33,32 +34,6 @@ export interface PathSettings {
   /** Lingua di interfaccia, testi generati e risposte del modello (ADR-012). */
   lang: Lang;
 }
-
-type FromWebview =
-  | { type: "ready" }
-  | { type: "toggle"; line: number; checked: boolean }
-  | { type: "reveal"; line: number }
-  | { type: "createExample" }
-  | { type: "verify" }
-  | { type: "settings" }
-  | { type: "planNext" }
-  | { type: "scaffold"; path: string; line: number }
-  | { type: "bootstrapWizard"; answers: BootstrapAnswers; level: string | null; unknownStack?: boolean }
-  | { type: "bootstrapTemplate" }
-  | { type: "openBootstrap" }
-  | { type: "init" }
-  | { type: "adopt" }
-  | { type: "newFolder" }
-  | { type: "openProject" }
-  | { type: "useHere" }
-  | { type: "newPath"; kind: "feature" | "bug" }
-  | { type: "openMap" }
-  | { type: "reviewStep"; n: number }
-  | { type: "copy"; text: string }
-  | { type: "offer"; how: OfferAction }
-  | { type: "runCommand"; cmd: string };
-
-type OfferAction = "accept" | "edit" | "discard" | "diff";
 
 const keyOf = (t: Task) => taskKey(t);
 
@@ -157,13 +132,13 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
       else if (m.type === "bootstrapWizard") {
         const lang = this.settings().lang;
         const answers = m.unknownStack ? { ...m.answers, unknowns: [...m.answers.unknowns, unknownStack(lang)] } : m.answers;
-        void this.writeBootstrap(composeBootstrap(answers, lang), m.level);
-      } else if (m.type === "bootstrapTemplate") void this.writeBootstrap(bootstrapGuide(this.settings().lang), null, true);
+        void writeBootstrap(this.projectHost(), composeBootstrap(answers, lang), m.level);
+      } else if (m.type === "bootstrapTemplate") void writeBootstrap(this.projectHost(), bootstrapGuide(this.settings().lang), null, true);
       else if (m.type === "openBootstrap" && this.root) void vscode.window.showTextDocument(vscode.Uri.joinPath(this.root, "bootstrap.md"));
       else if (m.type === "init") void vscode.commands.executeCommand("pebble.init");
       else if (m.type === "adopt") void vscode.commands.executeCommand("pebble.adopt");
-      else if (m.type === "newFolder") void this.createProjectFolder();
-      else if (m.type === "openProject") void this.openProject();
+      else if (m.type === "newFolder") void createProjectFolder(this.projectHost());
+      else if (m.type === "openProject") void openProject(this.projectHost());
       else if (m.type === "useHere") void this.memento.update("pebble.folder.useHere", true).then(() => this.refresh());
       else if (m.type === "newPath") void this.newPath(m.kind);
       else if (m.type === "openMap") void vscode.commands.executeCommand("pebble.map.open");
@@ -180,42 +155,6 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
     });
     view.onDidDispose(() => (this.view = undefined));
     this.decorate();
-  }
-
-  /**
-   * Il progetto nuovo in una cartella sua: Pebble la crea, ci sposta bootstrap.md se c'è e la apre.
-   * Da lì la cartella aperta è di nuovo la radice del progetto, come si aspettano i compiti.
-   */
-  private async createProjectFolder(): Promise<void> {
-    if (!this.root) return;
-    const T = VIEW_TEXT[this.settings().lang];
-    const bootstrapUri = vscode.Uri.joinPath(this.root, "bootstrap.md");
-    const bootstrap = await readText(bootstrapUri);
-    const name = (await vscode.window.showInputBox({
-      prompt: T.newFolderPrompt,
-      value: folderNameFromBootstrap(bootstrap),
-      validateInput: (v) => (/^[\w.-]+$/.test(v.trim()) ? null : T.newFolderInvalid),
-    }))?.trim();
-    if (!name) return;
-    const dir = vscode.Uri.joinPath(this.root, name);
-    try {
-      if ((await vscode.workspace.fs.readDirectory(dir)).length) {
-        void vscode.window.showWarningMessage(T.newFolderExists.replace("{name}", name));
-        return;
-      }
-    } catch {
-      // non esiste: la creiamo
-    }
-    await vscode.workspace.fs.createDirectory(dir);
-    if (bootstrap !== null) await vscode.workspace.fs.rename(bootstrapUri, vscode.Uri.joinPath(dir, "bootstrap.md"));
-    await vscode.commands.executeCommand("vscode.openFolder", dir, { forceNewWindow: false });
-  }
-
-  /** In un contenitore di progetti: apre quello scelto. */
-  private async openProject(): Promise<void> {
-    if (!this.root || !this.folder.projects.length) return;
-    const pick = await vscode.window.showQuickPick(this.folder.projects, { placeHolder: VIEW_TEXT[this.settings().lang].pickProject });
-    if (pick) await vscode.commands.executeCommand("vscode.openFolder", vscode.Uri.joinPath(this.root, pick), { forceNewWindow: false });
   }
 
   async refresh(): Promise<void> {
@@ -391,35 +330,24 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
 
   // ---------- il sentiero d'avvio ----------
 
-  /** Scrive bootstrap.md (dalla procedura guidata o la traccia) e lo apre. Non sovrascrive senza chiedere. */
-  private async writeBootstrap(content: string, level: string | null, guide = false): Promise<void> {
-    const N = NOTICE_TEXT[this.settings().lang];
-    if (!this.root) {
-      void vscode.window.showWarningMessage(N.openFolderFirst);
-      return;
-    }
-    const uri = vscode.Uri.joinPath(this.root, "bootstrap.md");
-    const existing = await readText(uri);
-    if (existing?.trim()) {
-      if (guide) return void vscode.window.showTextDocument(uri);
-      const ok = await vscode.window.showWarningMessage(N.bootstrapExists, { modal: true }, N.replace);
-      if (ok !== N.replace) return;
-    }
-    await vscode.workspace.fs.writeFile(uri, new TextEncoder().encode(content));
-    if (level && (LEVELS as readonly string[]).includes(level)) {
-      if (this.planner) await this.planner.setLevel(level as Level);
-      else await vscode.workspace.getConfiguration("pebble").update("experienceLevel", level as Level, vscode.ConfigurationTarget.Global);
-    }
-    await vscode.window.showTextDocument(uri, { preview: false });
-    void vscode.window.showInformationMessage(guide ? N.bootstrapGuideWritten : N.bootstrapWritten);
-    await this.refresh();
-  }
-
   // ---------- prepara il file (ADR-003) ----------
 
   /** Scheletro di un file nuovo, con un diff da accettare (la procedura sta in pathPlanning.ts). */
   scaffold(path?: string, taskLine?: number): Promise<void> {
     return runScaffold(this.planningHost(), path, taskLine);
+  }
+
+  /** Quello che le azioni di pathProject.ts leggono e fanno fare a questa vista. */
+  private projectHost(): ProjectHost {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const v = this;
+    return {
+      get root() { return v.root; },
+      get lang() { return v.settings().lang; },
+      get folder() { return v.folder; },
+      get planner() { return v.planner; },
+      refresh: () => v.refresh(),
+    };
   }
 
   /** Quello che le procedure di pathPlanning.ts leggono e fanno fare a questa vista. */
@@ -579,32 +507,4 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
     this.queue.dispose();
     for (const d of this.disposables) d.dispose();
   }
-}
-
-function html(cspSource: string, css: vscode.Uri, js: vscode.Uri): string {
-  const nonce = Array.from({ length: 24 }, () => Math.floor(Math.random() * 36).toString(36)).join("");
-  return `<!doctype html>
-<html lang="it"><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${cspSource}; style-src ${cspSource}; script-src 'nonce-${nonce}';">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="${css}">
-</head><body><div id="root" aria-live="polite"></div>
-<script nonce="${nonce}" src="${js}"></script>
-</body></html>`;
-}
-
-/** La shell integration di un terminale appena aperto arriva dopo un attimo; se non arriva, null. */
-function shellIntegrationOf(terminal: vscode.Terminal, timeoutMs: number): Promise<vscode.TerminalShellIntegration | null> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      sub.dispose();
-      resolve(null);
-    }, timeoutMs);
-    const sub = vscode.window.onDidChangeTerminalShellIntegration((e) => {
-      if (e.terminal !== terminal) return;
-      clearTimeout(timer);
-      sub.dispose();
-      resolve(e.shellIntegration);
-    });
-  });
 }
