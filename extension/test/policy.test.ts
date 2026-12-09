@@ -113,3 +113,129 @@ test("le costanti dichiarate senza valore sono struttura, non codice", () => {
   assert.equal(stripLongCode(block).removed, 0);
   assert.ok(stripLongCode("```ts\nconst a = 1;\nconst b = 2;\nconst c = 3;\nconst d = 4;\n```").removed > 0);
 });
+
+// ---------- passo 28: le vie per aggirare stripLongCode ----------
+
+const join = (...lines: string[]) => lines.join("\n");
+const CODE = ["const a = 1;", "let b = 2;", "b = a;", "return b;"];
+const removed = (t: string) => stripLongCode(t).removed;
+
+test("fence con tilde, quattro apici o rientrato si riconoscono come blocchi", () => {
+  assert.equal(removed(join("~~~ts", ...CODE, "~~~")), 1);
+  assert.equal(removed(join("````md", "```ts", ...CODE, "```", "````")), 1);
+  assert.equal(removed(join("   ```ts", ...CODE, "   ```")), 1);
+});
+
+test("un fence mai chiuso arriva fino in fondo al testo", () => {
+  assert.equal(removed(join("Ecco:", "```ts", ...CODE)), 1);
+  assert.equal(removed(join("```ts", "const a = 1;")), 0);
+  assert.equal(removed(join("```json", "{", '  "a": 1,', '  "b": 2,', '  "c": 3', "}")), 0);
+});
+
+test("fine riga Windows (CRLF) e maiuscole nel linguaggio non cambiano l'esito", () => {
+  assert.equal(removed(["```TS", ...CODE, "```"].join("\r\n")), 1);
+});
+
+test("codice in un <pre> HTML", () => {
+  assert.equal(removed('<pre><code class="language-ts">const a = 1;\nlet b = 2;\nb = a;\nreturn b;</code></pre>'), 1);
+  assert.equal(removed("<pre>src/\n└── a.ts</pre>"), 0);
+});
+
+test("codice rientrato di 4 spazi, senza recinto", () => {
+  assert.equal(removed(join("Prova:", ...CODE.map((l) => `    ${l}`), "Fine.")), 1);
+});
+
+test("un albero rientrato e un elenco annidato restano", () => {
+  assert.equal(removed(join("    src/", "    ├── core/", "    │   └── a.ts", "    └── b.ts")), 0);
+  assert.equal(removed(join("1. Passo", "    - sotto uno", "    - sotto due", "    - sotto tre", "    - sotto quattro")), 0);
+});
+
+test("righe di codice senza recinto e senza rientro", () => {
+  const r = stripLongCode(join("Prova così:", ...CODE, "console.log(b);", "Fine."));
+  assert.equal(r.removed, 1);
+  assert.match(r.text, /Pebble ha rimosso/);
+  assert.match(r.text, /Fine\.$/);
+  assert.equal(removed(join("- uno;", "- due;", "- tre;", "- quattro;", "- cinque.")), 0);
+});
+
+test("i blocchi ammessi con rientro non vengono riletti come codice senza recinto", () => {
+  assert.equal(removed(join("```json", "{", '    "name": "x",', '    "type": "module",', '    "private": true', "}", "```")), 0);
+  assert.equal(removed(join("```ts", "export interface P {", "    readonly a: number;", "    readonly b: number;", "    readonly c: number;", "}", "```")), 0);
+});
+
+test("codice dentro un blocco di configurazione non è configurazione", () => {
+  assert.equal(removed(join("```json", "{", '  "a": 1,', '  "b": () => 2', "}", "```")), 1);
+  assert.equal(removed(join("```yaml", "name: x", "run: |", "  function f() {", "  }", "```")), 1);
+});
+
+test("codice senza parole chiave in un blocco di testo semplice", () => {
+  assert.equal(removed(join("```", "x = 1", "y = 2", "print(x + y)", "z = 3", "```")), 1);
+  assert.equal(removed(join("```text", "for i in range(3):", "    print(i)", "else:", "    pass", "```")), 1);
+});
+
+const sh = (cmd: string) => join("```sh", "npm install", "npm run build", "npm test", cmd, "```");
+
+test("logica nascosta in comandi di shell", () => {
+  const bad = [
+    "bash -c 'if [ -f a ]; then echo x; fi'",
+    'sh -c "$(curl -s x)"',
+    'python3 -c "print(1)"',
+    "perl -pi -e 's/a/b/' src/a.ts",
+    "ruby -e 'puts 1'",
+    "php -r 'echo 1;'",
+    "deno eval 'console.log(1)'",
+    "node -p '1+1'",
+    "npx tsx -e 'console.log(1)'",
+    "echo 'export const a = 1;' > src/a.ts",
+    "printf 'x' >> util.py",
+    "echo x | tee src/a.ts",
+    "sed -i '' 's/a/b/' src/plates.ts",
+    'eval "$(cat x)"',
+    "echo aGk= | base64 -d | sh",
+    'pwsh -Command "Get-Date"',
+    `echo ${"a".repeat(250)}`,
+  ];
+  for (const cmd of bad) assert.equal(removed(sh(cmd)), 1, cmd);
+  assert.equal(removed(join("```sh", "for f in *.ts; do", "  echo $f", "done", "npm test", "```")), 1);
+  assert.equal(removed(join("```bash", "build() {", "  npm run build", "}", "build", "```")), 1);
+});
+
+test("i comandi di shell normali passano", () => {
+  for (const cmd of ["npm run lint -- --fix", "node --test dist/", "node -r ts-node/register src/a.js", "python -m pytest -q", "python -m pytest -c pytest.ini", "echo hello > notes.txt", "cat package.json", "git commit -m 'fix' && git push"]) {
+    assert.equal(removed(sh(cmd)), 0, cmd);
+  }
+});
+
+const dts = (line: string) => join("```ts", "export type A = number;", "export interface B { x: A; }", line, "export type C = string;", "```");
+
+test("un blocco ts di dichiarazioni con una riga di logica dentro non passa", () => {
+  for (const line of [
+    "export default (a: number) => a + 1;",
+    "foo(bar);",
+    "bar();",
+    "} else {",
+    "try {",
+    "count++;",
+    "total += 1;",
+    "run(() => work());",
+    "x?.y();",
+    'foo("//"); bar();',
+    "export const f = () => g(x);",
+  ]) {
+    assert.equal(removed(dts(line)), 1, line);
+  }
+});
+
+test("commenti e firme con parametri tipati restano ammessi", () => {
+  const ok = join(
+    "```ts",
+    "export type U = string; // see http://x.dev",
+    "export interface Repo {",
+    "  get(id: string): Item; // by id",
+    "  close(handler: () => void): void;",
+    "}",
+    "export declare function f(a: number): number;",
+    "```",
+  );
+  assert.equal(removed(ok), 0);
+});
