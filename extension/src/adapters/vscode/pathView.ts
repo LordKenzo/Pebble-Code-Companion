@@ -5,18 +5,18 @@ import { folderInfo } from "./projectSnapshot";
 import { folderNameFromBootstrap, type FolderInfo } from "../../core/folder";
 import * as vscode from "vscode";
 import type { HelpTask } from "../../core/help";
-import { nextStep, parseRoadmap } from "../../core/plan";
-import { bootstrapGuide, commonUnknowns, composeBootstrap, unknownStack, type BootstrapAnswers } from "../../core/bootstrap";
+import { bootstrapGuide, composeBootstrap, unknownStack, type BootstrapAnswers } from "../../core/bootstrap";
 import { EXAMPLE_PATH as EXAMPLES, NOTICE_TEXT, VIEW_TEXT, type Lang } from "../../core/i18n";
 import { LEVELS, type ExperienceLevel as Level } from "../../core/model";
-import { buildViewModel, evaluate, parsePath, updateSeenRed, withCheckbox, type PathViewModel, type Task, type TaskState } from "../../core/path";
+import { evaluate, parsePath, updateSeenRed, withCheckbox, type Task, type TaskState } from "../../core/path";
 import { taskEvents, testEvents } from "../../core/diary";
 import type { ParsedTest } from "../../core/tap";
 import type { DiaryWriter } from "../store/diaryStore";
 import { SignalCollector } from "../signals/collector";
 import { VerifyQueue } from "../../core/verifyQueue";
-import { checkboxEdits, clockText, isInProject, pickHelpTask, taskKey, toggleEvents, viewHeading } from "../../core/pathLogic";
+import { checkboxEdits, isInProject, pickHelpTask, taskKey, toggleEvents, viewHeading } from "../../core/pathLogic";
 import { OfferSlot } from "../../core/offerSlot";
+import { buildPanelModel, type PanelModel } from "../../core/pathModel";
 import { newPath as runNewPath, planNext as runPlanNext, scaffold as runScaffold, type Offer, type PlannerDeps, type PlanningHost } from "./pathPlanning";
 import { readText } from "./fileText";
 
@@ -32,30 +32,6 @@ export interface PathSettings {
   requireRedFirst: boolean;
   /** Lingua di interfaccia, testi generati e risposte del modello (ADR-012). */
   lang: Lang;
-}
-
-/** Il sentiero d'avvio: bootstrap, piano in .pebble/, primo passo. */
-interface Onboarding {
-  bootstrap: boolean;
-  /** C'è codice ma non bootstrap: si propone l'adozione (ADR-014). */
-  hasCode: boolean;
-  /** Che cosa è la cartella: un contenitore di progetti propone una cartella nuova; un dubbio la offre. */
-  folder: FolderInfo["kind"];
-  projects: string[];
-  roadmap: boolean;
-  commonUnknowns: string[];
-  level: string;
-}
-
-interface CheckInfo {
-  /** Nomi dei test trovati nell'ultima esecuzione: servono a spiegare un "test non trovato". */
-  names?: string[];
-  at?: string;
-  running: boolean;
-  tests?: number;
-  failed?: number;
-  error?: string;
-  command: string;
 }
 
 type FromWebview =
@@ -94,9 +70,7 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
   static readonly id = "pebble.path";
 
   private view: vscode.WebviewView | undefined;
-  private model: (PathViewModel & {
-    t: (typeof VIEW_TEXT)[Lang]; hasFile: boolean; check: CheckInfo; next: { n: number; title: string } | null; planning: boolean; roadmapSteps: number | null; onboarding: Onboarding;
-    offer: { label: string; text: string; accept: string; edit: string; discard: string } | null }) | null = null;
+  private model: PanelModel | null = null;
   /** La proposta in attesa (core/offerSlot): ogni cambiamento ridisegna il pannello. */
   private readonly offers = new OfferSlot<Offer>({
     changed: () => this.load(this.text),
@@ -267,48 +241,28 @@ export class PathView implements vscode.WebviewViewProvider, vscode.Disposable {
 
   private load(text: string | null): void {
     this.text = text;
-    const tasks = text === null ? [] : parsePath(text).tasks;
-    const states = tasks.map((t) => this.states.get(keyOf(t)) ?? ({ status: "unknown", reason: "" } as TaskState));
-    const next = this.roadmap && this.planner ? nextStep(parseRoadmap(this.roadmap), text) : null;
-    const offer = this.offers.current;
-    this.model = {
-      ...buildViewModel(tasks, states, this.settings().lang, this.collector?.last && !this.collector.last.error ? this.collector.last.tests : null),
-      t: VIEW_TEXT[this.settings().lang],
-      hasFile: text !== null,
-      check: this.checkInfo(),
-      next: next && { n: next.n, title: next.title },
+    this.model = buildPanelModel({
+      text,
+      lang: this.settings().lang,
+      states: this.states,
+      run: this.collector?.last,
+      lastCommand: this.collector?.lastCommand,
+      testCommand: this.settings().testCommand,
+      running: this.queue.isRunning,
+      roadmap: this.roadmap,
+      hasPlanner: !!this.planner,
       planning: this.planning,
-      roadmapSteps: this.roadmap ? parseRoadmap(this.roadmap).length || null : null,
-      offer: offer && (() => {
-        const N = NOTICE_TEXT[this.settings().lang];
-        return { label: offer.label, text: offer.text, accept: offer.acceptLabel, edit: N.reviewEdit, discard: N.discard };
-      })(),
+      offer: this.offers.current,
       onboarding: {
-        bootstrap: this.hasBootstrap,
+        hasBootstrap: this.hasBootstrap,
         hasCode: this.hasCode,
-        folder: this.folder.kind,
-        projects: this.folder.projects,
-        roadmap: !!this.roadmap?.trim(),
-        commonUnknowns: commonUnknowns(this.settings().lang),
+        folder: this.folder,
         level: this.planner?.level() ?? vscode.workspace.getConfiguration("pebble").get<string>("experienceLevel", "mid"),
       },
-    };
+    });
     void vscode.commands.executeCommand("setContext", "pebble.hasPath", text !== null);
     this.decorate();
     this.post();
-  }
-
-  private checkInfo(): CheckInfo {
-    const run = this.collector?.last;
-    const info: CheckInfo = { running: this.queue.isRunning, command: this.collector?.lastCommand ?? this.settings().testCommand };
-    if (run) {
-      info.at = clockText(run.at, this.settings().lang);
-      info.tests = run.tests.length;
-      info.failed = run.tests.filter((t) => !t.ok).length;
-      info.names = run.tests.map((t) => t.name).slice(0, 8);
-      if (run.error) info.error = run.error;
-    }
-    return info;
   }
 
   private post(): void {
