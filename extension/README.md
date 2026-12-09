@@ -61,6 +61,24 @@ Pebble's work is split among three ghosts: **Roadmap** (plans, adoption, next st
 
 `pebble.training` (off by default): Pebble doesn't write your project's logic, even if you ask; the help ladder stops at the exact line.
 
+## What leaves your machine
+Pebble sends text to the provider you chose in `pebble.provider` (with `local` nothing leaves your machine). What goes out depends on the mode:
+
+| Mode | What it sends |
+|---|---|
+| Review, chat, tests, new file | The open file (a new file: its first 20,000 characters), the editor's errors for it, and the project's `bootstrap.md`, architecture and ADRs from `.pebble/`. Chat also sends the conversation so far |
+| ⌥P helper and help ladder | The open file, your selection, the names of failing tests, the editor's errors, and the same `.pebble/` context |
+| Plans and prepared files | The project's file list, and the content of small manifest, source and test files (up to about 40,000 characters in total) |
+| Adopt the project | The file list, manifests and configuration, a sample of sources and tests (up to about 60,000 characters), the README, the last git commit subjects and the tests' state |
+| Explain the conflict | The conflicting block, not the whole file |
+
+**Never sent.** Pebble withholds, in every mode above, any file that is:
+- a known secret: `.env` and its variants (`.env.local`, `prod.env`…), keys and certificates (`*.pem`, `*.key`, `*.p12`, `*.jks`, `*.crt`…), SSH keys, `.npmrc`, `.netrc`, `credentials.json`, `secrets.*`, anything under `.aws/` or `.ssh/`. Templates such as `.env.example` stay readable;
+- ignored by git (`git check-ignore`, only in trusted folders);
+- matched by a pattern in **`pebble.exclude`**, one per entry, gitignore style: `*.sql`, `generated/`, `src/private/**`.
+
+When you ask for help on a withheld file Pebble says so and sends nothing from it. Limits: the filter works on files Pebble reads, not on text you type yourself, and not on what a test or the compiler prints in an error message.
+
 ## Spending
 Every request records the tokens returned by the provider and estimates the cost (Claude prices are built in; set others in `pebble.prices`). The month's total is in the status bar; `pebble.monthlyBudgetUsd` warns you when you go over. **Pebble: Show spending** has the details.
 

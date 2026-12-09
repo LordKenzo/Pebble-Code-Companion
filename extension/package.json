@@ -460,6 +460,14 @@
           "default": true,
           "description": "%config.autoStart%"
         },
+        "pebble.exclude": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "%config.exclude%"
+        },
         "pebble.guideNewFiles": {
           "type": "boolean",
           "default": true,

@@ -1,4 +1,6 @@
 import * as vscode from "vscode";
+import { WITHHELD_TEXT } from "../../core/i18n";
+import { isWithheld } from "./exclusions";
 import { estimateCost, type Price } from "../../core/cost";
 import type { DiaryEvent } from "../../core/diary";
 import { GIT_CARD_IDS, needsAttention, nextSteps, parseConflicts, pickCards, resolveBlock, sideNames, type GitState, type Resolution } from "../../core/git";
@@ -179,6 +181,7 @@ export class GitPanel implements vscode.Disposable {
     const r = this.read;
     const uri = this.uri(path);
     if (!r?.ok || !uri) return;
+    if (await isWithheld(uri)) return void vscode.window.showInformationMessage(WITHHELD_TEXT[this.deps.lang()](path));
     const doc = await vscode.workspace.openTextDocument(uri);
     const content = doc.getText();
     const block = parseConflicts(content)[0];

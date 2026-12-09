@@ -1,4 +1,6 @@
 import * as vscode from "vscode";
+import { WITHHELD_TEXT } from "../../core/i18n";
+import { isWithheld } from "./exclusions";
 import type { Ghost } from "../../core/prompt";
 import { ASSIST_SCHEMAS, buildAssistMessage, insertPseudocode, type AssistAsk, type Pseudo } from "../../core/assist";
 import { reviewFile } from "../../core/reviewFile";
@@ -192,6 +194,7 @@ export class AssistPanel implements vscode.Disposable {
     try {
       const doc = await this.document();
       if (!doc) throw new Error(s.path);
+      if (await isWithheld(doc.uri)) throw new Error(WITHHELD_TEXT[this.deps.lang()](s.path));
       if (tab === "review") {
         // La review vera (MODE: REVIEW, del Mentor): note con gravità e riga, filtrate e segnate nel diario.
         const mentor = await this.deps.mentor("mentor");
@@ -243,6 +246,7 @@ export class AssistPanel implements vscode.Disposable {
     try {
       const doc = await this.document();
       if (!doc) throw new Error(s.path);
+      if (await isWithheld(doc.uri)) throw new Error(WITHHELD_TEXT[this.deps.lang()](s.path));
       const ctx = this.root ? await new WorkspaceStore(this.root).load() : { bootstrap: null, architecture: null, decisions: [] };
       const { task, tests } = this.deps.helpContext(s.path);
       const problems = editorProblems(s.uri);

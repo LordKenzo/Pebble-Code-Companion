@@ -61,6 +61,24 @@ Il lavoro di Pebble è diviso tra tre fantasmini: **Roadmap** (piani, adozione, 
 
 `pebble.training` (spento di default): Pebble non scrive la logica del progetto, anche se glielo chiedi; la scala di aiuto si ferma alla riga esatta.
 
+## Cosa lascia il tuo computer
+Pebble invia testo al provider scelto in `pebble.provider` (con `local` non esce niente dal tuo computer). Cosa parte dipende dalla modalità:
+
+| Modalità | Cosa invia |
+|---|---|
+| Review, chat, test, nuovo file | Il file aperto (per un file nuovo, i primi 20.000 caratteri), gli errori dell'editor su quel file e il contesto di `.pebble/`: `bootstrap.md`, architettura e ADR. La chat invia anche la conversazione fin lì |
+| Aiuto ⌥P e scala di aiuto | Il file aperto, la selezione, i nomi dei test che falliscono, gli errori dell'editor e lo stesso contesto di `.pebble/` |
+| Piani e file preparati | L'elenco dei file del progetto e il contenuto dei manifest, sorgenti e test piccoli (circa 40.000 caratteri in tutto) |
+| Adotta il progetto | L'elenco dei file, manifest e configurazione, un campione di sorgenti e test (circa 60.000 caratteri), il README, gli ultimi messaggi di commit e lo stato dei test |
+| Spiega il conflitto | Il blocco in conflitto, non tutto il file |
+
+**Non parte mai.** In tutte le modalità Pebble trattiene i file che sono:
+- segreti noti: `.env` e varianti (`.env.local`, `prod.env`…), chiavi e certificati (`*.pem`, `*.key`, `*.p12`, `*.jks`, `*.crt`…), chiavi SSH, `.npmrc`, `.netrc`, `credentials.json`, `secrets.*`, tutto ciò che sta in `.aws/` o `.ssh/`. I modelli come `.env.example` restano leggibili;
+- ignorati da git (`git check-ignore`, solo nelle cartelle attendibili);
+- coperti da un pattern di **`pebble.exclude`**, uno per voce, stile gitignore: `*.sql`, `generated/`, `src/private/**`.
+
+Se chiedi aiuto su un file trattenuto Pebble lo dice e non invia niente di quel file. Limiti: il filtro vale per i file che Pebble legge, non per il testo che scrivi tu, né per ciò che un test o il compilatore stampano in un messaggio di errore.
+
 ## Spesa
 Ogni richiesta registra i token restituiti dal provider e stima il costo (i prezzi Claude sono inclusi; gli altri in `pebble.prices`). Il totale del mese è nella barra di stato; `pebble.monthlyBudgetUsd` ti avvisa quando lo superi. **Pebble: Mostra la spesa** dà il dettaglio.
 

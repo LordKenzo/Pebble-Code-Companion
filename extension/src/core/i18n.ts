@@ -1573,3 +1573,9 @@ const gitEn: typeof gitIt = {
   noGit: "I can't find the git command.",
 };
 export const GIT_TEXT: Record<Lang, typeof gitIt> = { it: gitIt, en: gitEn };
+
+/** Un file trattenuto da `core/exclude` (ROADMAP passo 25): si dice sempre all'utente, mai in silenzio. */
+export const WITHHELD_TEXT: Record<Lang, (rel: string) => string> = {
+  it: (rel) => `Pebble non invia ${rel} al modello: è un file escluso (segreti, file ignorati da git o pebble.exclude).`,
+  en: (rel) => `Pebble doesn't send ${rel} to the model: it is an excluded file (secrets, git-ignored files or pebble.exclude).`,
+};

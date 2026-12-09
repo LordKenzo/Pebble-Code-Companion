@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import * as vscode from "vscode";
+import { isExcluded } from "../../core/exclude";
+import { isWithheld, userPatterns } from "./exclusions";
 import type { AdoptFile, AdoptSnapshot, TestSnapshot } from "../../core/adopt";
 import { classifyFolder, type FolderInfo } from "../../core/folder";
 
@@ -41,7 +43,8 @@ export async function folderInfo(root: vscode.Uri): Promise<FolderInfo> {
  */
 export async function takeSnapshot(root: vscode.Uri, tests: () => Promise<TestSnapshot | null>): Promise<AdoptSnapshot> {
   const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, "**/*"), EXCLUDE, MAX_LIST);
-  const rel = uris.map((u) => ({ uri: u, path: vscode.workspace.asRelativePath(u, false) })).sort((a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path));
+  const extra = userPatterns();
+  const rel = uris.map((u) => ({ uri: u, path: vscode.workspace.asRelativePath(u, false) })).filter((f) => !isExcluded(f.path, extra)).sort((a, b) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path));
   const isTest = (p: string) => /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.|(^|\/)test_[^/]+\.py$/.test(p);
   // Prima la configurazione, poi un po' di sorgenti e un po' di test, i più vicini alla radice.
   const ranked = [...rel.filter((f) => CONFIG.test(f.path)), ...rel.filter((f) => SOURCE.test(f.path) && !isTest(f.path)).slice(0, 12), ...rel.filter((f) => isTest(f.path)).slice(0, 6)];
@@ -50,6 +53,7 @@ export async function takeSnapshot(root: vscode.Uri, tests: () => Promise<TestSn
   let total = 0;
   for (const f of ranked) {
     if (chosen.has(f.path) || total >= MAX_TOTAL) continue;
+    if (await isWithheld(f.uri)) continue;
     const text = await read(f.uri);
     if (text === null || text.length > MAX_FILE) continue;
     chosen.add(f.path);

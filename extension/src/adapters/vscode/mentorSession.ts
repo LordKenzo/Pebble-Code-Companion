@@ -5,6 +5,8 @@ import { bootstrapGuide } from "../../core/bootstrap";
 import { CHAT_TEXT, type Lang } from "../../core/i18n";
 import { editorProblems } from "./problems";
 import * as vscode from "vscode";
+import { WITHHELD_TEXT } from "../../core/i18n";
+import { isWithheld } from "./exclusions";
 import { estimateCost, formatUsd, type Price } from "../../core/cost";
 import {
   buildInitMessage,
@@ -327,7 +329,12 @@ export class MentorSession {
   async text(mode: TextMode, question?: string): Promise<void> {
     const store = this.store();
     if (!store) return this.info(this.C.openFolder);
-    const file = this.openFile();
+    let file = this.openFile();
+    if (file && (await isWithheld(file.doc.uri))) {
+      this.info(WITHHELD_TEXT[this.deps.lang()](file.path));
+      if (mode === "TESTS") return;
+      file = undefined;
+    }
     if (mode === "TESTS" && !file) return this.info(this.C.openFileForTests);
     const ctx = await store.load();
     const thinking = { CHAT: this.C.thinkingChat, TESTS: this.C.thinkingTests, NEW_FILE: this.C.thinkingNewFile }[mode];
@@ -354,6 +361,7 @@ export class MentorSession {
     if (/(^|\/)(\.|node_modules\/|dist\/|out\/|build\/)/.test(rel) || /\.(md|json|lock|png|jpe?g|svg|gif)$/i.test(rel)) return;
     const store = new WorkspaceStore(folder.uri);
     if (!(await store.hasPebble())) return;
+    if (await isWithheld(uri)) return;
     const ctx = await store.load();
     const content = new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)).slice(0, 20000);
     await this.view.reveal();
@@ -429,6 +437,7 @@ export class MentorSession {
   async review(): Promise<void> {
     const file = this.openFile();
     if (!file) return this.info(this.C.openFileToReview);
+    if (await isWithheld(file.doc.uri)) return this.info(WITHHELD_TEXT[this.deps.lang()](file.path));
     const folder = vscode.workspace.getWorkspaceFolder(file.doc.uri);
     const store = new WorkspaceStore(folder?.uri ?? vscode.Uri.joinPath(file.doc.uri, ".."));
     await this.view.reveal();

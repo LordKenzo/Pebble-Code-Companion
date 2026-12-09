@@ -2,6 +2,9 @@
 
 Pebble is in **beta** (pre-release). Versions with an odd minor number (0.7.x) are pre-releases.
 
+## Unreleased
+- **What leaves the machine.** Pebble no longer sends secrets to the model: `.env*`, keys and certificates, SSH keys, `.npmrc`, `credentials.json`, `secrets.*` and everything under `.aws/` and `.ssh/` are withheld, along with the files git ignores and the patterns in the new `pebble.exclude` setting (gitignore style). It applies to review, chat, tests, new files, the ⌥P helper, the help ladder, the conflict explainer, plans and project adoption. `.env.example` and similar templates stay readable. Opening a withheld file and asking for help says so and sends nothing from it. The README has a new section listing what each mode sends.
+
 ## 0.7.39
 - **▶ Run in the terminal.** A task that cites a command (`npm init -y`, `npm install -D …`, `swift package init …`, `mvn archetype:generate …`, `cargo init`, `go mod init …`, `dotnet new …`) shows a button with that command: it runs in a visible "Pebble" terminal, in the project folder, and the path checks again when it ends. Only commands written in the path, never `rm`, `mv`, `cd`, `mkdir` or anything chained with `&&` or pipes, and only in a trusted folder.
 - **Prepare the file only where it makes sense.** It composes TypeScript/JavaScript skeletons, so it no longer appears for manifests and configuration (`package.json`, `Package.swift`, `pom.xml`, `tsconfig.json`…): before, it created an empty package.json and the task ticked with nothing inside. An empty skeleton is never proposed.

@@ -5,6 +5,8 @@ import type { TestSnapshot } from "../../core/adopt";
 import { folderInfo } from "./projectSnapshot";
 import { folderNameFromBootstrap, type FolderInfo } from "../../core/folder";
 import * as vscode from "vscode";
+import { isExcluded } from "../../core/exclude";
+import { isWithheld, userPatterns } from "./exclusions";
 import { estimateCost, type Price } from "../../core/cost";
 import type { HelpTask } from "../../core/help";
 import type { ExperienceLevel, Usage } from "../../core/model";
@@ -863,12 +865,13 @@ const MAX_TOTAL = 40_000;
 /** Elenco dei file del progetto, con il contenuto di quelli piccoli e rilevanti (manifest, sorgenti, test). */
 async function planFiles(root: vscode.Uri): Promise<PlanFile[]> {
   const uris = await vscode.workspace.findFiles(new vscode.RelativePattern(root, "**/*"), PLAN_EXCLUDE, 300);
-  const rel = uris.map((u) => ({ uri: u, path: vscode.workspace.asRelativePath(u, false) })).sort((a, b) => a.path.localeCompare(b.path));
+  const extra = userPatterns();
+  const rel = uris.map((u) => ({ uri: u, path: vscode.workspace.asRelativePath(u, false) })).filter((f) => !isExcluded(f.path, extra)).sort((a, b) => a.path.localeCompare(b.path));
   const relevant = (p: string) => /^(package\.json|tsconfig[\w.]*\.json|pyproject\.toml)$/.test(p) || /^(src|test|tests|lib|app)\/.+\.(ts|tsx|js|mjs|py|go|rs|java|kt|swift)$/.test(p);
   let total = 0;
   const out: PlanFile[] = [];
   for (const f of rel) {
-    if (relevant(f.path) && total < MAX_TOTAL) {
+    if (relevant(f.path) && total < MAX_TOTAL && !(await isWithheld(f.uri))) {
       const text = await readText(f.uri);
       if (text !== null && text.length <= MAX_FILE) {
         total += text.length;
