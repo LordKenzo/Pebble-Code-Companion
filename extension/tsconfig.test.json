@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "outDir": "out-test", "noEmit": false, "module": "node16", "moduleResolution": "node16" },
-  "include": ["src/core", "test"]
+  "include": ["src/core", "src/adapters/signals", "src/adapters/llm", "src/adapters/vscode/exclusions.ts", "test"]
 }
